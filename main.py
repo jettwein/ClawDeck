@@ -355,6 +355,7 @@ class DeckController:
         self._snap_candidates = {}     # window_id -> {pos, polls_stable, win}
         self._auto_window_count = 0    # cached window count for auto layout
         self._auto_layout_cache = None # cached auto layout (list of 15 names)
+        self._retile_cooldown_until = 0  # timestamp: skip retile checks until this time
 
     # ─── Config ───────────────────────────────────────────────────────
 
@@ -411,14 +412,15 @@ class DeckController:
             return self._auto_layout_cache or LAYOUTS["default"]
         return LAYOUTS.get(name, LAYOUTS["default"])
 
-    def _refresh_auto_layout(self):
+    def _refresh_auto_layout(self, window_count=None):
         """Recount terminal windows and update the auto layout if the count changed.
-        Returns True if the layout changed."""
-        term_wins = self._get_terminal_windows()
-        controller_win = self._find_controller_window(term_wins)
-        # Count windows excluding the controller
-        count = len(term_wins) - (1 if controller_win else 0)
-        count = max(1, min(count, 14))
+        Returns True if the layout changed.
+        If window_count is provided, use it directly instead of scanning windows."""
+        if window_count is None:
+            term_wins = self._get_terminal_windows()
+            controller_win = self._find_controller_window(term_wins)
+            window_count = len(term_wins) - (1 if controller_win else 0)
+        count = max(1, min(window_count, 14))
         if count == self._auto_window_count and self._auto_layout_cache is not None:
             return False
         self._auto_window_count = count
@@ -941,12 +943,7 @@ return output
         # Auto layout: pick the best layout for the current window count
         if self.config.get("layout") == "auto":
             count = len(term_wins) - (1 if controller_win else 0)
-            count = max(1, min(count, 14))
-            self._auto_window_count = count
-            if count >= 10:
-                self._auto_layout_cache = LAYOUTS["default"]
-            else:
-                self._auto_layout_cache = AUTO_LAYOUTS[count]
+            self._refresh_auto_layout(count)
         other_wins = []
         for win in term_wins:
             if controller_win and win["id"] == controller_win["id"]:
@@ -1575,10 +1572,15 @@ end tell
                         if self.config.get("layout") == "auto":
                             if self._refresh_auto_layout():
                                 self.tile_windows()
-                                time.sleep(0.3)
-                                self._build_tty_map()
-                                self._update_overlay()
+                                self._retile_cooldown_until = time.time() + 0.3
                                 needs_redraw = True
+
+                    # After retile cooldown expires, rebuild TTY map and overlay
+                    if self._retile_cooldown_until and time.time() >= self._retile_cooldown_until:
+                        self._retile_cooldown_until = 0
+                        self._build_tty_map()
+                        self._update_overlay()
+                        needs_redraw = True
 
                     # Snap-to-grid: detect dragged windows and snap them
                     if self.config["snap_enabled"] and self._check_snap_to_grid():
